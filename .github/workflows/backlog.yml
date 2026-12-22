@@ -1,0 +1,34 @@
+name: Backlog
+on:
+  issues:
+    types: [opened, reopened, closed, transferred, deleted]
+  push:
+    branches: [main]
+    paths: [docs/ISSUES.md, .github/delivery/roadmap.py, .github/workflows/backlog.yml]
+  schedule:
+    - cron: '11 6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: delivery-backlog
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Refresh only the bot's tracking comment on issue 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/delivery/roadmap.py --sync

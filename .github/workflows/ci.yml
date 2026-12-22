@@ -1,0 +1,77 @@
+name: CI
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  documentation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify starter documentation and templates
+        run: |
+          git ls-files --error-unmatch AGENTS.md
+          test -s AGENTS.md
+          test -s docs/ISSUES.md
+          grep -q '## Evidence' .github/pull_request_template.md
+          grep -q '## Acceptance criteria' .github/ISSUE_TEMPLATE/agent-task.md
+
+  roadmap:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test tracking rules
+        run: |
+          python3 -m unittest discover -s .github/delivery/ -p 'test_roadmap.py'
+          python3 .github/delivery/roadmap.py
+      - name: Check primary issue and roadmap diff
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          git diff --check "$BASE_SHA" HEAD
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body"
+          python3 .github/delivery/roadmap.py --base "$BASE_SHA" --body "$RUNNER_TEMP/pr-body"
+
+  merge-gate:
+    if: always() && github.event_name == 'pull_request'
+    needs: [documentation, roadmap]
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 3
+    steps:
+      - name: Verify all required jobs for this PR
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          jobs = json.loads(os.environ["RESULTS"])
+          expected = {name: "success" for name in jobs}
+          results = {key: value["result"] for key, value in jobs.items()}
+          print(results)
+          if results != expected:
+              raise SystemExit("Review the failing, missing or skipped check above")
+          PY
